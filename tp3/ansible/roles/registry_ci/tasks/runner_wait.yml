@@ -1,0 +1,9 @@
+---
+- name: Aguarda o runner e as dependencias .NET (iniciados em background)
+  ansible.builtin.async_status:
+    jid: "{{ runner_job.ansible_job_id }}"
+  register: runner_result
+  until: runner_result.finished
+  retries: 90
+  delay: 5
+  when: runner_job.ansible_job_id is defined

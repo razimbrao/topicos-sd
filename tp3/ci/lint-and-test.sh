@@ -29,5 +29,6 @@ docker run --rm -v "$work:/w" -w /w --entrypoint promtool prom/prometheus:v3.1.0
 docker run --rm -v "$work:/w" -w /w --entrypoint promtool prom/prometheus:v3.1.0 test rules slo-test.yaml
 
 echo "== ruff + pytest (estagio 'test' do Dockerfile multi-etapa)"
-docker build --target test --progress plain -t "backend-test:${TAG}" app/
+# shellcheck disable=SC2046
+docker build --target test --progress plain $(cache_args test) -t "backend-test:${TAG}" app/
 docker rmi "backend-test:${TAG}" >/dev/null 2>&1 || true

@@ -150,6 +150,32 @@
     deb: "{{ host_cache }}/trivy_{{ trivy_version }}_Linux-64bit.deb"
     state: present
 
+# --- Cache do BuildKit -------------------------------------------------------------
+# Fica no disco da VM (a pasta compartilhada com o host nao suporta fsync); a
+# copia em tar no cache do host e restaurada aqui e regravada pelo app_bootstrap.
+- name: Diretorio do cache do BuildKit
+  ansible.builtin.file:
+    path: /var/lib/tp3-buildcache
+    state: directory
+    owner: vagrant
+    group: vagrant
+    mode: "0775"
+
+- name: Verifica se ha copia do cache de build no host
+  ansible.builtin.stat:
+    path: "{{ host_cache }}/buildcache.tar"
+  register: buildcache_tar
+
+- name: Restaura o cache de build guardado no host
+  ansible.builtin.unarchive:
+    src: "{{ host_cache }}/buildcache.tar"
+    dest: /var/lib/tp3-buildcache
+    remote_src: true
+    owner: vagrant
+    group: vagrant
+    creates: /var/lib/tp3-buildcache/runtime
+  when: buildcache_tar.stat.exists
+
 # --- Runner self-hosted do GitHub Actions ---------------------------------------
 - name: Diretorio do runner
   ansible.builtin.file:
@@ -159,33 +185,29 @@
     group: vagrant
     mode: "0755"
 
-- name: Pacote do runner (baixado uma vez para o cache do host)
-  ansible.builtin.get_url:
-    url: "https://github.com/actions/runner/releases/download/v{{ gh_runner_version }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
-    dest: "{{ host_cache }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
-    mode: "0644"
-
-- name: Extrai o runner do GitHub Actions
-  ansible.builtin.unarchive:
-    src: "{{ host_cache }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
-    dest: /opt/actions-runner
-    remote_src: true
-    owner: vagrant
-    group: vagrant
-    creates: /opt/actions-runner/config.sh
-
-- name: Dependencias do runner (.NET)
-  ansible.builtin.command: /opt/actions-runner/bin/installdependencies.sh
+# Download + extracao + dependencias .NET levam ~3 min no bastion (1 vCPU) quando
+# a box nao traz o runner pronto. Rodam em background; site.yml confere o fim
+# (tasks_from: runner_wait) so depois do deploy da aplicacao.
+- name: Runner do GitHub Actions e dependencias .NET (background)
+  ansible.builtin.shell: |
+    set -eu
+    cd /opt/actions-runner
+    [ -f .deps-ok ] && exit 0
+    tgz={{ host_cache }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz
+    if [ ! -f "$tgz" ]; then
+      base=https://github.com/actions/runner/releases/download/v{{ gh_runner_version }}
+      curl -fsSL -o "$tgz.part" "$base/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
+      mv "$tgz.part" "$tgz"
+    fi
+    [ -f config.sh ] || tar -xzf "$tgz" -C /opt/actions-runner
+    chown -R vagrant:vagrant /opt/actions-runner
+    ./bin/installdependencies.sh
+    touch .deps-ok
   args:
     creates: /opt/actions-runner/.deps-ok
-  register: runner_deps
-
-- name: Marca dependencias instaladas
-  ansible.builtin.file:
-    path: /opt/actions-runner/.deps-ok
-    state: touch
-    mode: "0644"
-  when: runner_deps.changed
+  async: 900
+  poll: 0
+  register: runner_job
 
 - name: Ambiente dos jobs (kubeconfig e chave do SOPS)
   ansible.builtin.copy:

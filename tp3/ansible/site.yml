@@ -48,6 +48,11 @@
       ansible.builtin.include_role:
         name: app_bootstrap
 
+    - name: Aguarda o runner do GitHub Actions
+      ansible.builtin.include_role:
+        name: registry_ci
+        tasks_from: runner_wait
+
     - name: Aguarda a telemetria ficar pronta
       ansible.builtin.include_role:
         name: telemetry

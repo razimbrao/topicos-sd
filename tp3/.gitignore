@@ -12,3 +12,6 @@ __pycache__/
 .ruff_cache/
 # Cache de downloads compartilhado com o bastion (espelho do Docker Hub, runner, Trivy)
 .cache/
+# Builder da box do TP3 (as partes em box/parts sao decididas a parte)
+box/.vagrant/
+box/*.box

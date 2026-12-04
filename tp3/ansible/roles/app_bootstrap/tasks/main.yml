@@ -27,6 +27,14 @@
     TAG: "bootstrap-{{ app_hash.stdout }}"
   when: app_exists.rc != 0
 
+- name: Guarda o cache de build no host (acelera o build do proximo up)
+  ansible.builtin.shell: |
+    set -e
+    chown -R vagrant:vagrant /var/lib/tp3-buildcache
+    tar -cf {{ host_cache }}/buildcache.tar.part -C /var/lib/tp3-buildcache .
+    mv {{ host_cache }}/buildcache.tar.part {{ host_cache }}/buildcache.tar
+  when: app_exists.rc != 0
+
 - name: Implanta no K3s (mesmo script do estagio deploy-k3s)
   ansible.builtin.command: bash {{ tp3_root }}/ci/deploy-k3s.sh
   become: false

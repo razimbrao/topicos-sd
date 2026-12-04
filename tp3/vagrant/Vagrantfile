@@ -16,33 +16,43 @@ NODES = {
 
 TP3_DIR = File.expand_path("..", __dir__)
 
-# Box do TP2 (versionada em tp2/box/parts): pacotes, K3s airgap, kubectl e as
-# imagens postgres/golang. O que o TP3 acrescenta (Docker, Trivy, SOPS, runner,
-# imagens da telemetria) e baixado pela NAT durante o provisionamento.
+# Box: a do TP3 (tp3/box, gerada por tp3/box/build-box.sh) ja traz tudo o que o
+# provisionamento instala (Docker, Trivy, SOPS, runner + .NET, node-exporter,
+# imagem base do Python). Sem ela, usa a box do TP2 (versionada em
+# tp2/box/parts) e o Ansible baixa o restante pela NAT (~3-4 min a mais).
 require "digest"
 require "fileutils"
 
-BOX_DIR     = File.join(TP3_DIR, "..", "tp2", "box")
-BOX_VERSION = File.read(File.join(BOX_DIR, "VERSION")).strip
-BOX_NAME    = "dcc091a-tp2-jammy-#{BOX_VERSION}"
-BOX_FILE    = "tp2-jammy-#{BOX_VERSION}.box"
+VAGRANT_HOME = ENV["VAGRANT_HOME"] || File.join(Dir.home, ".vagrant.d")
+
+def box_spec(dir, prefix)
+  version = File.read(File.join(dir, "VERSION")).strip
+  { dir: dir, name: "dcc091a-#{prefix}-jammy-#{version}", file: "#{prefix}-jammy-#{version}.box" }
+end
+
+def box_registered?(box)
+  Dir.exist?(File.join(VAGRANT_HOME, "boxes", box[:name]))
+end
+
+def box_parts(box)
+  Dir.glob(File.join(box[:dir], "parts", "#{box[:file]}.[0-9][0-9][0-9]")).sort
+end
 
 # Remonta o .box a partir das partes so se a box ainda nao estiver registrada
 # no Vagrant desta maquina (mesma logica do tp2/Vagrantfile).
-def tp2_box_url
-  vagrant_home = ENV["VAGRANT_HOME"] || File.join(Dir.home, ".vagrant.d")
-  return nil if Dir.exist?(File.join(vagrant_home, "boxes", BOX_NAME))
+def box_url(box)
+  return nil if box_registered?(box)
 
-  parts = Dir.glob(File.join(BOX_DIR, "parts", "#{BOX_FILE}.[0-9][0-9][0-9]")).sort
+  parts = box_parts(box)
   if parts.empty?
-    warn "AVISO: partes da box nao encontradas em #{BOX_DIR}/parts"
+    warn "AVISO: partes da box nao encontradas em #{box[:dir]}/parts"
     return nil
   end
-  out = File.join(__dir__, ".vagrant", "box", BOX_FILE)
-  expected = File.read(File.join(BOX_DIR, "parts", "#{BOX_FILE}.sha256")).strip
+  out = File.join(__dir__, ".vagrant", "box", box[:file])
+  expected = File.read(File.join(box[:dir], "parts", "#{box[:file]}.sha256")).strip
   unless File.exist?(out) && Digest::SHA256.file(out).hexdigest == expected
     FileUtils.mkdir_p(File.dirname(out))
-    puts "==> Montando #{BOX_FILE} a partir de #{parts.size} partes..."
+    puts "==> Montando #{box[:file]} a partir de #{parts.size} partes..."
     File.open(out, "wb") { |f| parts.each { |p| File.open(p, "rb") { |src| IO.copy_stream(src, f) } } }
     unless Digest::SHA256.file(out).hexdigest == expected
       File.delete(out)
@@ -53,14 +63,18 @@ def tp2_box_url
   "file:///" + File.expand_path(out).sub(%r{\A/}, "")
 end
 
+TP3_BOX = box_spec(File.join(TP3_DIR, "box"), "tp3")
+TP2_BOX = box_spec(File.join(TP3_DIR, "..", "tp2", "box"), "tp2")
+BOX = (box_registered?(TP3_BOX) || !box_parts(TP3_BOX).empty?) ? TP3_BOX : TP2_BOX
+
 # Disco dedicado do banco (VM 4), montado em /var/lib/dados_persistentes.
 # Fica fora da pasta da VM para nao depender do disco da box (linked clone) e
 # sobrevive a suspend/resume e halt/up. `vagrant destroy` o remove junto com a VM.
 DATA_DISK = File.join(TP3_DIR, "vagrant", ".vagrant", "disks", "dados_persistentes.vdi")
 
 Vagrant.configure("2") do |config|
-  config.vm.box = BOX_NAME
-  config.vm.box_url = tp2_box_url
+  config.vm.box = BOX[:name]
+  config.vm.box_url = box_url(BOX)
   config.vm.box_check_update = false
   config.vm.boot_timeout = 900
 

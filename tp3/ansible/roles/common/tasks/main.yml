@@ -1,12 +1,19 @@
 ---
-# O TP3 instala pacotes que nao estao na box do TP2 (Docker, node-exporter...),
-# entao o indice do apt e atualizado (no maximo 1 vez por hora).
+# A box do TP3 (tp3/box) ja traz todos os pacotes: o indice do apt so precisa ser
+# atualizado (~1,5 min) quando as VMs vem da box do TP2 (sem Docker,
+# node-exporter...), no maximo 1 vez por hora.
+- name: Verifica se a VM veio da box do TP3
+  ansible.builtin.stat:
+    path: /etc/tp3-box-release
+  register: tp3_box
+
 - name: Atualiza o cache do apt
   ansible.builtin.apt:
     update_cache: true
     cache_valid_time: 3600
   # Atualizar o indice nao altera a configuracao do sistema (mantem changed=0).
   changed_when: false
+  when: not tp3_box.stat.exists
 
 # Os timers de atualizacao automatica disparam logo apos um resume/up depois de
 # uma pausa longa e saturam as VMs de 1 vCPU (carga > 4 na auxiliary, SSH e

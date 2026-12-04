@@ -5,3 +5,5 @@
 *.j2   text eol=lf
 *.py   text eol=lf
 Vagrantfile text eol=lf
+# Partes da box do TP3: binario puro, sem conversao de fim de linha nem diff.
+box/parts/** -text -diff

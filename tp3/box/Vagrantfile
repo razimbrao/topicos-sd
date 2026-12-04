@@ -1,0 +1,26 @@
+# Builder da box do TP3 (usado apenas por build-box.sh).
+#
+# Parte da box do TP2 (ja registrada no Vagrant pelo `vagrant up` do TP2 ou do
+# TP3), roda bake.sh e depois e empacotada com `vagrant package`.
+
+TP2_BOX_VERSION = File.read(File.join(__dir__, "..", "..", "tp2", "box", "VERSION")).strip
+
+Vagrant.configure("2") do |config|
+  config.vm.box = "dcc091a-tp2-jammy-#{TP2_BOX_VERSION}"
+  config.vm.box_check_update = false
+  config.vm.boot_timeout = 900
+
+  # A box gerada precisa aceitar a chave insegura padrao do Vagrant.
+  config.ssh.insert_key = false
+
+  config.vm.define "tp3-box-builder" do |b|
+    b.vm.hostname = "tp3-box-builder"
+    b.vm.synced_folder ".", "/vagrant", disabled: true
+    b.vm.provider "virtualbox" do |v|
+      v.name   = "dcc091a-tp3-box-builder"
+      v.cpus   = 2
+      v.memory = 2048
+    end
+    b.vm.provision "shell", path: "bake.sh"
+  end
+end
