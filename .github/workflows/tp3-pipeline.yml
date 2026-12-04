@@ -11,6 +11,7 @@ on:
     branches: [main]
     paths:
       - "tp3/**"
+      - "!tp3/box/**"   # gerar uma box nova nao muda o que a pipeline entrega
       - ".github/workflows/tp3-pipeline.yml"
   workflow_dispatch:
 
@@ -32,7 +33,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: tp3   # o repositorio tem a box do TP2 (~1 GB) que o runner nao precisa
+          # O repositorio tem as boxes do TP2 e do TP3 (~3 GB) que o runner nao precisa:
+          # so baixa os arquivos de tp3/ fora de tp3/box (filter + sparse sem cone).
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tp3/
+            !/tp3/box/
       - run: bash ci/lint-and-test.sh
 
   build-image:
@@ -41,7 +48,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: tp3
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tp3/
+            !/tp3/box/
       - run: bash ci/build-image.sh
 
   security-scan:
@@ -50,7 +61,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: tp3
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tp3/
+            !/tp3/box/
       - run: bash ci/security-scan.sh
       - uses: actions/upload-artifact@v4
         if: always()
@@ -66,5 +81,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: tp3
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /tp3/
+            !/tp3/box/
       - run: bash ci/deploy-k3s.sh
