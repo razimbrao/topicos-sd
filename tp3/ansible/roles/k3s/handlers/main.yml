@@ -6,3 +6,5 @@
   # Na primeira execucao o servico ainda nao existe quando o handler e notificado
   # pela configuracao; a instalacao ja sobe com ela.
   failed_when: false
+  # Recem-instalado: o servico ja subiu com a configuracao atual (evita ~30 s).
+  when: k3s_install is not defined or k3s_install is not changed

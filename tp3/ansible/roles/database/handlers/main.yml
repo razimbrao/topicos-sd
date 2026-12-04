@@ -4,3 +4,5 @@
     name: tp3-postgres
     state: restarted
     daemon_reload: true
+  # Acabou de subir com o env e a unidade atuais: nao reinicia (evita ~20 s).
+  when: postgres_svc is not defined or postgres_svc is not changed

@@ -60,6 +60,7 @@
     enabled: true
     state: started
     daemon_reload: true
+  register: postgres_svc
 
 - name: Aplica mudancas pendentes antes de usar o banco
   ansible.builtin.meta: flush_handlers

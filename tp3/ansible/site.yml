@@ -9,28 +9,46 @@
   roles:
     - secrets
 
-- name: PostgreSQL na VM 4 com dados em /var/lib/dados_persistentes
-  hosts: database
-  roles:
-    - database
+# Cada VM segue no seu ritmo (strategy free): o banco e o proxy da VM 4, o
+# Docker/registry/runner do bastion e o K3s do master/worker sobem ao mesmo tempo
+# em vez de um papel esperar o outro terminar (economiza ~3 min no primeiro up).
+- name: Servicos de cada VM em paralelo (banco, proxies, registry/CI, K3s)
+  hosts: all
+  strategy: free
+  tasks:
+    - name: PostgreSQL na VM 4 com dados em /var/lib/dados_persistentes
+      ansible.builtin.include_role:
+        name: database
+      when: "'database' in group_names"
 
-- name: Proxy reverso redundante (Nginx + Keepalived, VIP 192.168.56.254)
-  hosts: proxies
-  roles:
-    - nginx_ha
+    - name: Proxy reverso redundante (Nginx + Keepalived, VIP 192.168.56.254)
+      ansible.builtin.include_role:
+        name: nginx_ha
+      when: "'proxies' in group_names"
 
-- name: Registry privado, Docker e ferramentas da pipeline no bastion
-  hosts: control
-  roles:
-    - registry_ci
+    - name: Registry privado, espelho do Docker Hub e ferramentas da pipeline
+      ansible.builtin.include_role:
+        name: registry_ci
+      when: "'control' in group_names"
 
-- name: Cluster K3s (control plane e worker, confiando no registry local)
-  hosts: k3s_cluster
-  roles:
-    - k3s
+    - name: Cluster K3s (control plane e worker, confiando no registry local)
+      ansible.builtin.include_role:
+        name: k3s
+      when: "'k3s_cluster' in group_names"
 
 - name: Stack de observabilidade e aplicacao (a partir do bastion)
   hosts: control
-  roles:
-    - telemetry
-    - app_bootstrap
+  tasks:
+    - name: Aplica a telemetria (sem esperar as imagens)
+      ansible.builtin.include_role:
+        name: telemetry
+
+    # O build da aplicacao corre enquanto os nos terminam de baixar as imagens.
+    - name: Build e deploy inicial da aplicacao
+      ansible.builtin.include_role:
+        name: app_bootstrap
+
+    - name: Aguarda a telemetria ficar pronta
+      ansible.builtin.include_role:
+        name: telemetry
+        tasks_from: wait

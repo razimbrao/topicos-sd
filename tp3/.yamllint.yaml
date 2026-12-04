@@ -5,6 +5,7 @@ ignore: |
   **/.vagrant/
   app/
   data_backup/
+  .cache/
 rules:
   line-length: {max: 160, level: warning}
   document-start: disable

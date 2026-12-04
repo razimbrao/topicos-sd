@@ -19,7 +19,9 @@
     mode: "0644"
     content: |
       {
-        "insecure-registries": ["{{ registry_addr }}", "registry.local:{{ registry_port }}"],
+        "insecure-registries": ["{{ registry_addr }}", "registry.local:{{ registry_port }}",
+                                "127.0.0.1:{{ mirror_port }}"],
+        "registry-mirrors": ["http://127.0.0.1:{{ mirror_port }}"],
         "log-driver": "json-file",
         "log-opts": {"max-size": "10m", "max-file": "2"}
       }
@@ -73,6 +75,7 @@
     enabled: true
     state: started
     daemon_reload: true
+  register: registry_svc
 
 - name: Aguarda o registry responder
   ansible.builtin.uri:
@@ -81,6 +84,45 @@
   until: reg.status == 200
   retries: 30
   delay: 2
+
+# Espelho pull-through do Docker Hub: os nos K3s (registries.yaml) e o proprio
+# Docker do bastion buscam imagens publicas aqui; cada imagem vem da internet uma
+# vez so e fica no cache do host (sobrevive ao `vagrant destroy`).
+- name: Diretorio do espelho no cache do host
+  ansible.builtin.file:
+    path: "{{ host_cache }}/dockerhub-mirror"
+    state: directory
+    mode: "0755"
+
+- name: Unidade systemd do espelho do Docker Hub (registry:2 em modo proxy)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/tp3-dockerhub-mirror.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Espelho pull-through do Docker Hub (porta {{ mirror_port }})
+      Requires=docker.service
+      After=docker.service
+      [Service]
+      Restart=always
+      ExecStartPre=-/usr/bin/docker rm -f dockerhub-mirror
+      ExecStart=/usr/bin/docker run --rm --name dockerhub-mirror -p {{ mirror_port }}:5000 \
+        -v {{ host_cache }}/dockerhub-mirror:/var/lib/registry \
+        -e REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io \
+        -e REGISTRY_PROXY_TTL=720h \
+        docker.io/library/registry:2
+      ExecStop=/usr/bin/docker stop dockerhub-mirror
+      [Install]
+      WantedBy=multi-user.target
+  notify: Reinicia espelho
+
+- name: Espelho habilitado no boot
+  ansible.builtin.systemd:
+    name: tp3-dockerhub-mirror
+    enabled: true
+    state: started
+    daemon_reload: true
+  register: mirror_svc
 
 - name: kubectl na mesma versao do cluster (binario pre-carregado na box)
   ansible.builtin.copy:
@@ -95,10 +137,17 @@
   failed_when: false
   changed_when: false
 
+- name: Pacote do Trivy (baixado uma vez para o cache do host)
+  when: trivy_installed.stdout != trivy_version
+  ansible.builtin.get_url:
+    url: "https://github.com/aquasecurity/trivy/releases/download/v{{ trivy_version }}/trivy_{{ trivy_version }}_Linux-64bit.deb"
+    dest: "{{ host_cache }}/trivy_{{ trivy_version }}_Linux-64bit.deb"
+    mode: "0644"
+
 - name: Trivy (scanner de vulnerabilidades)
   when: trivy_installed.stdout != trivy_version
   ansible.builtin.apt:
-    deb: "https://github.com/aquasecurity/trivy/releases/download/v{{ trivy_version }}/trivy_{{ trivy_version }}_Linux-64bit.deb"
+    deb: "{{ host_cache }}/trivy_{{ trivy_version }}_Linux-64bit.deb"
     state: present
 
 # --- Runner self-hosted do GitHub Actions ---------------------------------------
@@ -110,9 +159,15 @@
     group: vagrant
     mode: "0755"
 
-- name: Baixa e extrai o runner do GitHub Actions
+- name: Pacote do runner (baixado uma vez para o cache do host)
+  ansible.builtin.get_url:
+    url: "https://github.com/actions/runner/releases/download/v{{ gh_runner_version }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
+    dest: "{{ host_cache }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
+    mode: "0644"
+
+- name: Extrai o runner do GitHub Actions
   ansible.builtin.unarchive:
-    src: "https://github.com/actions/runner/releases/download/v{{ gh_runner_version }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
+    src: "{{ host_cache }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
     dest: /opt/actions-runner
     remote_src: true
     owner: vagrant

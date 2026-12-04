@@ -6,3 +6,8 @@ mirrors:
   "registry.local:{{ registry_port }}":
     endpoint:
       - "http://{{ registry_addr }}"
+  # Imagens publicas passam pelo espelho do bastion (cache); se ele estiver fora,
+  # o containerd cai sozinho para o Docker Hub.
+  docker.io:
+    endpoint:
+      - "http://{{ registry_host }}:{{ mirror_port }}"

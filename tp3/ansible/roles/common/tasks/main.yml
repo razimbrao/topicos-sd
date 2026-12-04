@@ -111,13 +111,13 @@
   loop: "{{ groups['proxies'] | product(['30080', '30300']) | list }}"
   when: "'k3s_cluster' in group_names"
 
-- name: Firewall - registry privado (5000) para os nos K3s
+- name: Firewall - registry privado (5000) e espelho do Docker Hub (5001) para os nos K3s
   community.general.ufw:
     rule: allow
-    port: "5000"
+    port: "{{ item[1] }}"
     proto: tcp
-    src: "{{ hostvars[item].node_ip }}"
-  loop: "{{ groups['k3s_cluster'] }}"
+    src: "{{ hostvars[item[0]].node_ip }}"
+  loop: "{{ groups['k3s_cluster'] | product([registry_port | string, mirror_port | string]) | list }}"
   when: "'control' in group_names"
 
 - name: Firewall - PostgreSQL (5432) para os nos K3s (trafego dos pods sai com o IP do no)
@@ -141,9 +141,10 @@
 # Ao ativar o UFW pela primeira vez o conntrack passa a valer e a conexao SSH ja
 # aberta pelo Ansible pode ser descartada como INVALID. Roda em background,
 # derruba a conexao multiplexada e confere o resultado em uma conexao nova.
+# O sleep garante que a resposta "job iniciado" volte ANTES de o firewall ligar
+# (sem ele houve corrida: a conexao caia no meio e o Ansible esperava para sempre).
 - name: Firewall - ativa (e habilita no boot)
-  community.general.ufw:
-    state: enabled
+  ansible.builtin.shell: sleep 3 && ufw --force enable
   async: 60
   poll: 0
   register: ufw_enable

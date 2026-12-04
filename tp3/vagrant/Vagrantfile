@@ -108,6 +108,9 @@ Vagrant.configure("2") do |config|
     # Chave age do SOPS: fora do Git (tp3/.secrets esta no .gitignore).
     b.vm.synced_folder File.join(TP3_DIR, ".secrets"), "/secrets", create: true,
       owner: "vagrant", group: "vagrant", mount_options: ["dmode=700", "fmode=600"]
+    # Cache de downloads no host (fora do Git): imagens do Docker Hub (espelho no
+    # bastion), runner e Trivy. Sobrevive ao destroy, acelera os proximos `up`.
+    b.vm.synced_folder File.join(TP3_DIR, ".cache"), "/var/cache/tp3", create: true
 
     b.vm.provision "shell", name: "bootstrap-ansible", inline: <<-SHELL
       set -e

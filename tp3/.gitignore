@@ -10,3 +10,5 @@ reports/
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+# Cache de downloads compartilhado com o bastion (espelho do Docker Hub, runner, Trivy)
+.cache/

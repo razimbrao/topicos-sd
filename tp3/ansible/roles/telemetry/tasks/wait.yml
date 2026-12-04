@@ -1,0 +1,16 @@
+---
+# As imagens vem da internet (NAT) na primeira vez: timeout generoso.
+- name: Aguarda os componentes de telemetria
+  ansible.builtin.command: kubectl -n {{ telemetry_namespace }} rollout status {{ item }} --timeout=600s
+  become: false
+  changed_when: false
+  loop:
+    - deployment/otel-collector
+    - deployment/prometheus
+    - deployment/kube-state-metrics
+    - deployment/blackbox-exporter
+    - deployment/loki
+    - deployment/tempo
+    - deployment/grafana
+    - daemonset/node-exporter
+    - daemonset/promtail

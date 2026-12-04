@@ -42,3 +42,23 @@
 - name: Worker
   ansible.builtin.include_tasks: agent.yml
   when: "'k3s_workers' in group_names"
+
+# Pre-busca das imagens da telemetria em background, enquanto o bastion ainda
+# monta o Docker, o registry e o runner (strategy free no site.yml): quando o
+# deploy da telemetria chega, as imagens ja estao (ou quase) no no. Passa pelo
+# espelho do bastion quando ele ja estiver no ar; senao, direto do Docker Hub.
+- name: Pre-busca das imagens da telemetria (background, sem esperar)
+  ansible.builtin.shell: |
+    for i in $(seq 60); do k3s crictl info >/dev/null 2>&1 && break; sleep 3; done
+    for i in $(seq 60); do curl -fsm 2 http://{{ registry_host }}:{{ mirror_port }}/v2/ >/dev/null && break; sleep 3; done
+    for img in {{ telemetry_images | join(' ') }}; do
+      k3s crictl inspecti "$img" >/dev/null 2>&1 || k3s crictl pull "$img"
+    done
+  vars:
+    telemetry_images: "{{ lookup('ansible.builtin.pipe', telemetry_images_cmd).split() }}"
+    telemetry_images_cmd: >-
+      grep -rhoE 'image: *"?[^" ]+' {{ tp3_root }}/telemetry/manifests {{ tp3_root }}/telemetry/otel-collector.yaml
+      | awk '{print $2}' | tr -d '"' | sort -u
+  async: 1200
+  poll: 0
+  changed_when: false

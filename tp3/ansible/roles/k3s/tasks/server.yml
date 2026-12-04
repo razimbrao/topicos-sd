@@ -6,6 +6,7 @@
     {{ box_assets }}/k3s-install.sh
   args:
     creates: /etc/systemd/system/k3s.service
+  register: k3s_install
 
 - name: Aplica mudancas de configuracao antes de seguir
   ansible.builtin.meta: flush_handlers

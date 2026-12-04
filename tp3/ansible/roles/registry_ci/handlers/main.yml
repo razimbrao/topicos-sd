@@ -4,8 +4,18 @@
     name: docker
     state: restarted
 
+# Os servicos que acabaram de subir nesta execucao ja estao com a unidade nova:
+# reiniciar de novo so custaria tempo.
 - name: Reinicia registry
   ansible.builtin.systemd:
     name: tp3-registry
     state: restarted
     daemon_reload: true
+  when: registry_svc is not changed
+
+- name: Reinicia espelho
+  ansible.builtin.systemd:
+    name: tp3-dockerhub-mirror
+    state: restarted
+    daemon_reload: true
+  when: mirror_svc is not changed

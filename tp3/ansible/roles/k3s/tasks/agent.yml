@@ -1,14 +1,38 @@
 ---
+- name: Verifica se o agent ja esta instalado
+  ansible.builtin.stat:
+    path: /etc/systemd/system/k3s-agent.service
+  register: k3s_agent_unit
+
+# O worker roda em paralelo com o master (strategy free): espera o token
+# aparecer no master e le direto de la, sem depender de fato publicado.
+- name: Aguarda o token de juncao no control plane
+  ansible.builtin.wait_for:
+    path: /var/lib/rancher/k3s/server/node-token
+    timeout: 900
+  delegate_to: "{{ groups['k3s_masters'][0] }}"
+  when: not k3s_agent_unit.stat.exists
+
+- name: Le o token de juncao do control plane
+  ansible.builtin.slurp:
+    src: /var/lib/rancher/k3s/server/node-token
+  delegate_to: "{{ groups['k3s_masters'][0] }}"
+  register: k3s_master_token
+  when: not k3s_agent_unit.stat.exists
+  no_log: true
+
 - name: Instala o K3s agent e associa ao control plane
   ansible.builtin.shell: >
     INSTALL_K3S_SKIP_DOWNLOAD=true
     INSTALL_K3S_VERSION="{{ k3s_version }}"
     K3S_URL="https://{{ k3s_server_ip }}:6443"
-    K3S_TOKEN="{{ hostvars[groups['k3s_masters'][0]].k3s_join_token }}"
+    K3S_TOKEN="{{ k3s_master_token.content | b64decode | trim }}"
     INSTALL_K3S_EXEC="agent"
     {{ box_assets }}/k3s-install.sh
   args:
     creates: /etc/systemd/system/k3s-agent.service
+  register: k3s_install
+  when: not k3s_agent_unit.stat.exists
   no_log: true
 
 - name: Aplica mudancas de configuracao antes de seguir
