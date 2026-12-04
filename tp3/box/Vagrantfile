@@ -1,12 +1,13 @@
 # Builder da box do TP3 (usado apenas por build-box.sh).
 #
-# Parte da box do TP2 (ja registrada no Vagrant pelo `vagrant up` do TP2 ou do
-# TP3), roda bake.sh e depois e empacotada com `vagrant package`.
-
-TP2_BOX_VERSION = File.read(File.join(__dir__, "..", "..", "tp2", "box", "VERSION")).strip
+# Parte da box do TP2, roda bake.sh e depois e empacotada com `vagrant package`.
+# Se a box do TP2 ainda nao estiver registrada no Vagrant, ela e remontada a
+# partir de tp2/box/parts (nao e preciso subir o TP2 antes).
+require_relative "../vagrant/boxes"
 
 Vagrant.configure("2") do |config|
-  config.vm.box = "dcc091a-tp2-jammy-#{TP2_BOX_VERSION}"
+  config.vm.box = TP2_BOX[:name]
+  config.vm.box_url = box_url(TP2_BOX)
   config.vm.box_check_update = false
   config.vm.boot_timeout = 900
 

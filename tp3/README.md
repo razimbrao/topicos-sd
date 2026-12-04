@@ -18,7 +18,7 @@ Budget, segredos criptografados, sondas de saúde, autoescala) para o Game Day d
 
 | VM | IP | vCPU / RAM | Papel no TP3 |
 |---|---|---|---|
-| `bastion` | 192.168.56.10 | 1 / 1,5 GB | Ansible, Nginx + Keepalived MASTER, runner da pipeline, registry `:5000`, SOPS |
+| `bastion` | 192.168.56.10 | 1 / 1,5 GB | Ansible, Nginx + Keepalived MASTER, runner da pipeline, registry `:5000`, espelho do Docker Hub `:5001`, SOPS |
 | `k3s-master` | 192.168.56.20 | 2 / 2 GB | Control plane, OTel Collector, Prometheus, Loki |
 | `k3s-worker` | 192.168.56.30 | 2 / 2 GB | Pods da aplicação, Tempo, Grafana |
 | `auxiliary` | 192.168.56.40 | 1 / 1,5 GB | Nginx + Keepalived BACKUP, PostgreSQL em `/var/lib/dados_persistentes` |
@@ -34,15 +34,17 @@ Pontos de acesso (sempre pelo VIP):
 ## Pré-requisitos
 
 - VirtualBox 7.x, Vagrant 2.4.x, ~7 GB de RAM livres, acesso à internet (NAT).
-- A box do TP2 (`tp2/box/parts`) — o Vagrantfile do TP3 a reutiliza.
+- A box do TP3 (`tp3/box/parts`, versionada no repositório) — ver [Box](#box).
 - As VMs do TP1/TP2 desligadas (mesmos IPs).
+- No Windows, *Isolamento de núcleo / Integridade de memória* desligado: com ele o
+  VirtualBox roda em modo NEM e as VMs nem terminam o boot.
 - [GitHub CLI](https://cli.github.com/) autenticado (`gh auth login`) para registrar o runner.
 
 ## Execução
 
 ```bash
 cd tp3/vagrant
-vagrant up            # ~15–20 min na 1ª vez (baixa Docker, Trivy, imagens da telemetria)
+vagrant up            # ~8 min (3,4 de boot + 4,6 de Ansible); +1,6 min na 1ª vez na máquina
 curl http://192.168.56.254/info
 ```
 
@@ -60,6 +62,40 @@ O `vagrant up` cria as VMs e o bastion roda `ansible/site.yml`:
 8. `app_bootstrap` — primeira implantação com `ci/build-image.sh` e `ci/deploy-k3s.sh`.
 
 Reaplicar (idempotente): `vagrant provision bastion`.
+
+Os papéis 3–6 rodam **em paralelo** (`strategy: free`, cada VM no seu ritmo); os nós K3s
+pré-buscam as imagens da telemetria em background e o build da aplicação acontece
+enquanto elas chegam. O tempo de cada tarefa sai no fim da execução (`profile_tasks`).
+
+### Box
+
+A box do TP3 (`tp3/box`) é a do TP2 mais tudo o que o provisionamento instalaria pela
+internet: Docker + buildx, node-exporter, Trivy, SOPS, age, o runner do GitHub Actions já
+com as dependências .NET e as imagens `python` e `registry:2`. Fica no repositório em
+partes de 90 MB (`tp3/box/parts`); o `vagrant up` remonta, confere o SHA-256 e registra.
+Se ela não existir, o Vagrantfile usa a box do TP2 e o Ansible baixa o restante
+(~13,7 min no total).
+
+Gerar de novo (só quando `box/bake.sh` mudar; incremente `box/VERSION`):
+
+```bash
+cd tp3/box
+bash build-box.sh     # ~10 min; parte da box do TP2 (tp2/box/parts)
+```
+
+Se `tp2/box/parts` foi excluída do checkout para poupar disco, traga de volta antes com
+`git sparse-checkout disable`.
+
+### Cache de downloads (`tp3/.cache`, fora do Git)
+
+Montado em `/var/cache/tp3` no bastion e preservado entre `vagrant destroy`/`up`:
+
+- **Espelho do Docker Hub** (`registry:2` em modo proxy, porta `5001`): os nós K3s
+  (`registries.yaml`) e o Docker do bastion buscam imagens públicas por ele; cada imagem vem
+  da internet uma vez só. Fora do ar, o containerd cai direto para o Docker Hub.
+- **Cache do BuildKit** (`buildcache.tar`): restaurado em `/var/lib/tp3-buildcache`, usado
+  pelos estágios `lint-and-test` e `build-image` (as camadas do `pip install` não se refazem).
+- Pacotes do runner e do Trivy, quando a box não os traz.
 
 ### Pipeline (GitHub Actions, por enquanto)
 
@@ -120,7 +156,10 @@ tp3/                              (= projeto-final-dcc091a/ no GitLab)
 ├── .sops.yaml                    regras do SOPS (chave pública age; gerado pelo Ansible)
 ├── .yamllint.yaml
 ├── README.md
-├── vagrant/Vagrantfile           4 VMs + disco persistente da VM 4
+├── vagrant/
+│   ├── Vagrantfile               4 VMs + disco persistente da VM 4
+│   └── boxes.rb                  remonta/registra as boxes a partir das partes
+├── box/                          box do TP3: bake.sh, build-box.sh, parts/ (versionada)
 ├── ansible/
 │   ├── site.yml
 │   ├── inventory/hosts.yml
@@ -140,7 +179,8 @@ tp3/                              (= projeto-final-dcc091a/ no GitLab)
 │   └── gerar_dashboard.py
 ├── scripts/                      runner, cenários A–E e ciclo de vida
 ├── data_backup/                  pg_dump periódico da VM 4 (conteúdo não versionado)
-└── docs/                         arquitetura, slo-definition, gameday-runbook, plano
+├── docs/                         arquitetura, slo-definition, gameday-runbook, plano
+└── .cache/                       downloads e cache de build (não versionado)
 ```
 
 ## Aplicação

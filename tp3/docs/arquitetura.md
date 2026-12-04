@@ -56,7 +56,7 @@ pelo pacote `prometheus-node-exporter`.
 |---|---|
 | todas | 22/tcp |
 | proxies (bastion, auxiliary) | 80/tcp, VRRP do outro proxy, 9100/tcp dos nós K3s |
-| bastion | 5000/tcp dos nós K3s (registry) |
+| bastion | 5000/tcp (registry) e 5001/tcp (espelho do Docker Hub) dos nós K3s |
 | auxiliary | 5432/tcp dos nós K3s (os Pods saem com o IP do nó) |
 | k3s-master | 6443/tcp do bastion |
 | nós K3s | tudo entre os nós e das redes 10.42/16 e 10.43/16; 30080 e 30300 dos proxies |
@@ -109,6 +109,7 @@ pelo pacote `prometheus-node-exporter`.
 | Logs | PVC `loki-data` (local-path, k3s-master), retenção 7 d | idem |
 | Traces | PVC `tempo-data` (local-path, k3s-worker), retenção 72 h | idem |
 | Imagens | `/var/lib/registry` no bastion | idem |
+| Imagens públicas (espelho), cache de build, runner, Trivy | `tp3/.cache` no host, montado em `/var/cache/tp3` no bastion | `vagrant destroy` |
 
 **Por que um disco VDI e não uma pasta compartilhada do VirtualBox?** O PostgreSQL exige
 diretório de dados com dono e modo `0700`, `fsync` confiável e hard links; o `vboxsf` com

@@ -15,7 +15,7 @@ seguindo a árvore de diretórios exigida pelo roteiro (seção 7). O TP2 contin
 | Tracing | Nginx gera o `traceparent` W3C (a partir de `$request_id`) quando o cliente não envia; FastAPI + psycopg2 instrumentados (OTLP/HTTP → Collector → Tempo); `sqlcommenter` leva o `traceparent` até o SQL executado na VM 4. | Nginx do Ubuntu não tem módulo OTel; o `$request_id` já tem 32 hex. |
 | Telemetria | Manifestos YAML puros (sem Helm) no namespace `monitoring`: OTel Collector, Prometheus, kube-state-metrics, node-exporter, blackbox-exporter, Loki, Promtail, Tempo, Grafana. Prometheus/Loki/Collector fixados no k3s-master, Tempo/Grafana no k3s-worker, PVCs `local-path`. Grafana publicado pelo VIP em `/grafana/`. | Distribuição da tabela da seção 2; persistência de métricas/logs após reboot. |
 | SLO | Regras de gravação e alertas em `telemetry/prometheus-rules.yaml`; gauge de Error Budget restante. Além do SLI por requisições da aplicação, um probe sintético (blackbox) pelo VIP cobre falhas em que nenhuma réplica responde. | Fase III. |
-| Box | Reaproveita a box do TP2 (`tp2/box`). O que é novo (Docker, Trivy, SOPS, age, runner, imagens da telemetria) vem da internet pela NAT no provisionamento. | Evita regerar uma box de ~1 GB. |
+| Box | **Box própria do TP3** (`tp3/box`, versionada em partes): a do TP2 mais Docker, node-exporter, Trivy, SOPS, age, runner + .NET e as imagens `python`/`registry:2`. As imagens da telemetria vêm pelo espelho do Docker Hub no bastion (cache em `tp3/.cache`). O primeiro `vagrant up` caiu de ~16 para ~8 min. | Começou reaproveitando a box do TP2 (evitava regerar ~1 GB), mas baixar e instalar o que faltava custava ~8 min a cada `up`; a box própria (1,8 GB) troca espaço no repositório por tempo. |
 
 ## Etapas
 
