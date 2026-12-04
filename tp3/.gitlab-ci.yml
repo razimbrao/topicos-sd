@@ -1,0 +1,52 @@
+# Pipeline CI/CD do TP3 para o GitLab (repositorio projeto-final-dcc091a, cuja
+# raiz e o conteudo desta pasta tp3/). Runner com executor shell registrado no
+# bastion com a tag tp3-bastion (ver "Migracao para o GitLab" no README).
+# Enquanto o projeto esta no GitHub, a mesma esteira roda em
+# .github/workflows/tp3-pipeline.yml; os dois chamam os scripts de ci/.
+stages:
+  - lint-and-test
+  - build-image
+  - security-scan
+  - deploy-k3s
+
+default:
+  tags: [tp3-bastion]
+
+variables:
+  REGISTRY: "192.168.56.10:5000"
+  GIT_DEPTH: "10"
+
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+lint-and-test:
+  stage: lint-and-test
+  script:
+    - bash ci/lint-and-test.sh
+
+build-image:
+  stage: build-image
+  script:
+    - bash ci/build-image.sh
+
+security-scan:
+  stage: security-scan
+  script:
+    - bash ci/security-scan.sh
+  artifacts:
+    when: always
+    name: "trivy-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - reports/trivy-report.txt
+    expire_in: 30 days
+
+deploy-k3s:
+  stage: deploy-k3s
+  resource_group: lab-k3s   # um deploy por vez
+  environment:
+    name: lab-k3s
+    url: http://192.168.56.254/
+  script:
+    - bash ci/deploy-k3s.sh

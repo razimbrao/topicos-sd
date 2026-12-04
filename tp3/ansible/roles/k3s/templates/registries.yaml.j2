@@ -1,0 +1,8 @@
+# Gerenciado pelo Ansible (role k3s): registry privado HTTP (inseguro) do bastion.
+mirrors:
+  "{{ registry_addr }}":
+    endpoint:
+      - "http://{{ registry_addr }}"
+  "registry.local:{{ registry_port }}":
+    endpoint:
+      - "http://{{ registry_addr }}"

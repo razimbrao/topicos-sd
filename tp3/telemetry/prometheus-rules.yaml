@@ -1,0 +1,170 @@
+---
+# Regras do Prometheus: SLIs/SLOs (recording rules) e alertas do Game Day.
+# Definicoes formais em docs/slo-definition.md.
+#   SLI disponibilidade = requisicoes com status < 500 / total de requisicoes
+#   SLO disponibilidade = 99,5 %  ->  Error Budget = 0,5 % das requisicoes
+#   SLO latencia        = 95 % das requisicoes em menos de 200 ms (p95 < 200 ms)
+# Rotas /healthz/* e /metrics nao entram nos contadores (filtradas na aplicacao).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-rules
+  namespace: monitoring
+data:
+  slo.yaml: |
+    groups:
+      - name: tp3-sli
+        interval: 10s
+        rules:
+          # --- Trafego (R do RED) -------------------------------------------------
+          - record: sli:http_requests:rate1m
+            expr: sum(rate(http_requests_total{namespace="app"}[1m]))
+          - record: sli:http_errors:rate1m
+            expr: sum(rate(http_requests_errors_total{namespace="app"}[1m])) or vector(0)
+
+          # --- SLI de disponibilidade (janelas) -----------------------------------
+          - record: sli:availability:ratio_rate5m
+            expr: |
+              1 - (
+                (sum(rate(http_requests_errors_total{namespace="app"}[5m])) or vector(0))
+                / sum(rate(http_requests_total{namespace="app"}[5m]))
+              )
+          - record: sli:availability:ratio_rate1h
+            expr: |
+              1 - (
+                (sum(increase(http_requests_errors_total{namespace="app"}[1h])) or vector(0))
+                / sum(increase(http_requests_total{namespace="app"}[1h]))
+              )
+          # "Periodo letivo": 30 dias (ou desde que o Prometheus comecou a coletar)
+          - record: sli:availability:ratio_rate30d
+            expr: |
+              1 - (
+                (sum(increase(http_requests_errors_total{namespace="app"}[30d])) or vector(0))
+                / sum(increase(http_requests_total{namespace="app"}[30d]))
+              )
+
+          # --- Error Budget restante (1 = intacto, 0 = esgotado, < 0 = SLO violado)
+          - record: slo:error_budget_remaining:ratio30d
+            expr: 1 - ((1 - sli:availability:ratio_rate30d) / 0.005)
+          - record: slo:error_budget_remaining:ratio1h
+            expr: 1 - ((1 - sli:availability:ratio_rate1h) / 0.005)
+          # Taxa de queima: 1 = consome o orcamento exatamente no prazo do SLO
+          - record: slo:error_budget_burn_rate:5m
+            expr: (1 - sli:availability:ratio_rate5m) / 0.005
+
+          # --- SLI de latencia ------------------------------------------------------
+          - record: sli:latency_under_200ms:ratio_rate5m
+            expr: |
+              sum(rate(http_request_duration_seconds_bucket{namespace="app", le="0.2"}[5m]))
+              / sum(rate(http_request_duration_seconds_count{namespace="app"}[5m]))
+          - record: sli:latency:p50_1m
+            expr: histogram_quantile(0.50, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="app"}[1m])))
+          - record: sli:latency:p95_1m
+            expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="app"}[1m])))
+          - record: sli:latency:p99_1m
+            expr: histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="app"}[1m])))
+          - record: sli:latency:p95_5m
+            expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{namespace="app"}[5m])))
+          - record: sli:db_latency:p95_1m
+            expr: histogram_quantile(0.95, sum by (le) (rate(db_query_duration_seconds_bucket{namespace="app"}[1m])))
+
+          # --- Probe sintetico pelo VIP (pega indisponibilidade total) -------------
+          - record: sli:probe_vip:ratio_rate5m
+            expr: avg_over_time(probe_success{job="blackbox-vip"}[5m])
+
+      - name: tp3-alerts
+        rules:
+          # Cenario A ------------------------------------------------------------------
+          - alert: NoK3sNotReady
+            expr: kube_node_status_condition{condition="Ready", status="true"} == 0
+            for: 15s
+            labels: {severity: critical, cenario: A}
+            annotations:
+              summary: "No {{ $labels.node }} NotReady"
+              description: >-
+                O kubelet do no {{ $labels.node }} parou de reportar. Os Pods da API
+                sao recriados no outro no apos 20 s (tolerationSeconds).
+          - alert: BackendReplicasIndisponiveis
+            expr: |
+              kube_deployment_status_replicas_available{namespace="app", deployment="backend-deployment"}
+              < kube_deployment_spec_replicas{namespace="app", deployment="backend-deployment"}
+            for: 20s
+            labels: {severity: warning, cenario: A}
+            annotations:
+              summary: "backend-deployment com {{ $value }} replica(s) disponivel(is), abaixo do desejado"
+          - alert: BackendPodReiniciando
+            expr: increase(kube_pod_container_status_restarts_total{namespace="app"}[5m]) > 0
+            labels: {severity: warning, cenario: A}
+            annotations:
+              summary: "Container {{ $labels.pod }} reiniciou (liveness ou OOM)"
+
+          # Cenario B ------------------------------------------------------------------
+          - alert: LatenciaP95AcimaDoSLO
+            expr: sli:latency:p95_1m > 0.2
+            for: 30s
+            labels: {severity: warning, cenario: B}
+            annotations:
+              summary: "p95 de latencia em {{ $value | humanizeDuration }} (SLO: 200 ms)"
+          - alert: BancoLento
+            expr: sli:db_latency:p95_1m > 0.1
+            for: 30s
+            labels: {severity: warning, cenario: B}
+            annotations:
+              summary: "p95 das consultas ao PostgreSQL (VM 4) em {{ $value | humanizeDuration }}"
+          - alert: BancoInacessivel
+            expr: probe_success{job="blackbox-db"} == 0 or min(db_up{namespace="app"}) == 0
+            for: 10s
+            labels: {severity: critical, cenario: "B/C"}
+            annotations:
+              summary: "Backend sem acesso ao PostgreSQL da VM 4 (readiness falhando)"
+
+          # Cenario C / D -----------------------------------------------------------
+          - alert: TaxaDeErros5xxAlta
+            expr: (sli:http_errors:rate1m / sli:http_requests:rate1m) > 0.05
+            for: 15s
+            labels: {severity: critical, cenario: "C/D"}
+            annotations:
+              summary: "{{ $value | humanizePercentage }} das requisicoes com 5xx"
+          - alert: ErrorBudgetQueimaRapida
+            # Multi-janela: queima > 14,4x (esgota 2 % do orcamento mensal por hora)
+            expr: slo:error_budget_burn_rate:5m > 14.4 and (1 - sli:availability:ratio_rate1h) / 0.005 > 14.4
+            for: 1m
+            labels: {severity: critical, cenario: D}
+            annotations:
+              summary: "Error Budget queimando {{ $value | printf \"%.1f\" }}x mais rapido que o sustentavel"
+          - alert: ErrorBudgetEsgotado
+            expr: slo:error_budget_remaining:ratio30d <= 0
+            labels: {severity: critical}
+            annotations:
+              summary: "Error Budget do periodo esgotado: congelar deploys de funcionalidades"
+          - alert: HPANoMaximo
+            expr: kube_horizontalpodautoscaler_status_current_replicas{namespace="app"} >= kube_horizontalpodautoscaler_spec_max_replicas{namespace="app"}
+            for: 1m
+            labels: {severity: warning, cenario: D}
+            annotations:
+              summary: "HPA {{ $labels.horizontalpodautoscaler }} no maximo de replicas"
+          - alert: CargaRejeitada
+            expr: sum(rate(http_requests_shed_total{namespace="app"}[1m])) > 0
+            labels: {severity: warning, cenario: D}
+            annotations:
+              summary: "Backend rejeitando {{ $value | printf \"%.1f\" }} req/s por sobrecarga (503)"
+
+          # Cenario E ------------------------------------------------------------------
+          - alert: ProxyFora
+            expr: probe_success{job="blackbox-proxies"} == 0
+            for: 5s
+            labels: {severity: warning, cenario: E}
+            annotations:
+              summary: "Nginx do {{ $labels.proxy }} nao responde; VIP deve estar no outro proxy"
+          - alert: VIPIndisponivel
+            expr: probe_success{job="blackbox-vip"} == 0
+            for: 15s
+            labels: {severity: critical}
+            annotations:
+              summary: "Aplicacao inacessivel pelo VIP 192.168.56.254"
+          - alert: AlvoDeColetaFora
+            expr: up == 0
+            for: 1m
+            labels: {severity: warning}
+            annotations:
+              summary: "Prometheus nao consegue coletar {{ $labels.job }} em {{ $labels.instance }}"

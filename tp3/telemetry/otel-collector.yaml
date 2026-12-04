@@ -1,0 +1,131 @@
+---
+# OpenTelemetry Collector (k3s-master, VM 2): ponto central de recepcao OTLP
+# (gRPC 4317 e HTTP 4318). Traces -> Grafana Tempo; metricas OTLP e as
+# metricas derivadas dos spans (connector spanmetrics: latencia por operacao,
+# inclusive dos spans do PostgreSQL) -> endpoint Prometheus :8889.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-config
+  namespace: monitoring
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc: {endpoint: "0.0.0.0:4317"}
+          http: {endpoint: "0.0.0.0:4318"}
+
+    processors:
+      memory_limiter:
+        check_interval: 1s
+        limit_mib: 160
+        spike_limit_mib: 40
+      batch:
+        timeout: 2s
+        send_batch_size: 512
+      resource:
+        attributes:
+          - {key: deployment.environment, value: tp3-lab, action: upsert}
+
+    connectors:
+      spanmetrics:
+        histogram:
+          explicit:
+            buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 200ms, 300ms, 500ms, 1s, 2.5s, 5s]
+        dimensions:
+          - name: http.route
+          - name: db.system
+          - name: net.peer.name
+        metrics_flush_interval: 10s
+
+    exporters:
+      otlp/tempo:
+        endpoint: tempo.monitoring.svc:4317
+        tls: {insecure: true}
+        sending_queue: {queue_size: 2000}
+        retry_on_failure: {enabled: true}
+      prometheus:
+        endpoint: "0.0.0.0:8889"
+        namespace: otel
+        resource_to_telemetry_conversion: {enabled: true}
+
+    extensions:
+      health_check: {endpoint: "0.0.0.0:13133"}
+
+    service:
+      extensions: [health_check]
+      telemetry:
+        logs: {level: warn}
+        metrics:
+          address: "0.0.0.0:8888"
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, resource, batch]
+          exporters: [otlp/tempo, spanmetrics]
+        metrics:
+          receivers: [otlp, spanmetrics]
+          processors: [memory_limiter, batch]
+          exporters: [prometheus]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-collector
+  namespace: monitoring
+  labels: {app: otel-collector}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: otel-collector}
+  template:
+    metadata:
+      labels: {app: otel-collector}
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: k3s-master
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: otel-collector
+          image: otel/opentelemetry-collector-contrib:0.116.1
+          args: ["--config=/etc/otelcol/config.yaml"]
+          ports:
+            - {name: otlp-grpc, containerPort: 4317}
+            - {name: otlp-http, containerPort: 4318}
+            - {name: metrics, containerPort: 8888}
+            - {name: prom-exporter, containerPort: 8889}
+            - {name: health, containerPort: 13133}
+          readinessProbe:
+            httpGet: {path: /, port: 13133}
+          livenessProbe:
+            httpGet: {path: /, port: 13133}
+            initialDelaySeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 50m, memory: 96Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/otelcol}
+      volumes:
+        - name: config
+          configMap: {name: otel-collector-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: monitoring
+spec:
+  selector: {app: otel-collector}
+  ports:
+    - {name: otlp-grpc, port: 4317, targetPort: 4317}
+    - {name: otlp-http, port: 4318, targetPort: 4318}
+    - {name: metrics, port: 8888, targetPort: 8888}
+    - {name: prom-exporter, port: 8889, targetPort: 8889}

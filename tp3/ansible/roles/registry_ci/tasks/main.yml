@@ -1,0 +1,145 @@
+---
+# Bastion: Docker (build das imagens), registry privado na porta 5000, kubectl,
+# ferramentas da pipeline (yamllint, Trivy, ab) e o runner self-hosted do GitHub
+# Actions. O registro do runner precisa de um token (scripts/registrar-runner.sh).
+
+- name: Pacotes da pipeline
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-buildx
+      - yamllint
+      - apache2-utils   # ab (ApacheBench), Cenario D
+      - git
+    state: present
+
+- name: Docker confia no registry HTTP local e limita o tamanho dos logs
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    mode: "0644"
+    content: |
+      {
+        "insecure-registries": ["{{ registry_addr }}", "registry.local:{{ registry_port }}"],
+        "log-driver": "json-file",
+        "log-opts": {"max-size": "10m", "max-file": "2"}
+      }
+  notify: Reinicia docker
+
+- name: Docker habilitado no boot
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Usuario vagrant (que executa o runner) no grupo docker
+  ansible.builtin.user:
+    name: vagrant
+    groups: docker
+    append: true
+
+- name: Aplica a configuracao do Docker antes de subir o registry
+  ansible.builtin.meta: flush_handlers
+
+- name: Diretorio de dados do registry
+  ansible.builtin.file:
+    path: /var/lib/registry
+    state: directory
+    mode: "0755"
+
+- name: Unidade systemd do registry privado (registry:2 na porta 5000)
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/tp3-registry.service
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Registry privado de imagens do TP3 ({{ registry_addr }})
+      Requires=docker.service
+      After=docker.service
+      [Service]
+      Restart=always
+      ExecStartPre=-/usr/bin/docker rm -f registry
+      ExecStart=/usr/bin/docker run --rm --name registry -p {{ registry_port }}:5000 \
+        -v /var/lib/registry:/var/lib/registry \
+        -e REGISTRY_STORAGE_DELETE_ENABLED=true \
+        docker.io/library/registry:2
+      ExecStop=/usr/bin/docker stop registry
+      [Install]
+      WantedBy=multi-user.target
+  notify: Reinicia registry
+
+- name: Registry habilitado no boot
+  ansible.builtin.systemd:
+    name: tp3-registry
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Aguarda o registry responder
+  ansible.builtin.uri:
+    url: "http://{{ registry_addr }}/v2/"
+  register: reg
+  until: reg.status == 200
+  retries: 30
+  delay: 2
+
+- name: kubectl na mesma versao do cluster (binario pre-carregado na box)
+  ansible.builtin.copy:
+    src: "{{ box_assets }}/kubectl"
+    dest: /usr/local/bin/kubectl
+    remote_src: true
+    mode: "0755"
+
+- name: Verifica a versao instalada do Trivy
+  ansible.builtin.command: dpkg-query -W -f=${Version} trivy
+  register: trivy_installed
+  failed_when: false
+  changed_when: false
+
+- name: Trivy (scanner de vulnerabilidades)
+  when: trivy_installed.stdout != trivy_version
+  ansible.builtin.apt:
+    deb: "https://github.com/aquasecurity/trivy/releases/download/v{{ trivy_version }}/trivy_{{ trivy_version }}_Linux-64bit.deb"
+    state: present
+
+# --- Runner self-hosted do GitHub Actions ---------------------------------------
+- name: Diretorio do runner
+  ansible.builtin.file:
+    path: /opt/actions-runner
+    state: directory
+    owner: vagrant
+    group: vagrant
+    mode: "0755"
+
+- name: Baixa e extrai o runner do GitHub Actions
+  ansible.builtin.unarchive:
+    src: "https://github.com/actions/runner/releases/download/v{{ gh_runner_version }}/actions-runner-linux-x64-{{ gh_runner_version }}.tar.gz"
+    dest: /opt/actions-runner
+    remote_src: true
+    owner: vagrant
+    group: vagrant
+    creates: /opt/actions-runner/config.sh
+
+- name: Dependencias do runner (.NET)
+  ansible.builtin.command: /opt/actions-runner/bin/installdependencies.sh
+  args:
+    creates: /opt/actions-runner/.deps-ok
+  register: runner_deps
+
+- name: Marca dependencias instaladas
+  ansible.builtin.file:
+    path: /opt/actions-runner/.deps-ok
+    state: touch
+    mode: "0644"
+  when: runner_deps.changed
+
+- name: Ambiente dos jobs (kubeconfig e chave do SOPS)
+  ansible.builtin.copy:
+    dest: /opt/actions-runner/.env
+    owner: vagrant
+    group: vagrant
+    mode: "0644"
+    content: |
+      LANG=C.UTF-8
+      KUBECONFIG=/home/vagrant/.kube/config
+      SOPS_AGE_KEY_FILE={{ sops_age_key_file }}
+      REGISTRY={{ registry_addr }}

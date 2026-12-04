@@ -1,0 +1,8 @@
+---
+- name: Reinicia k3s
+  ansible.builtin.systemd:
+    name: "{{ 'k3s' if 'k3s_masters' in group_names else 'k3s-agent' }}"
+    state: restarted
+  # Na primeira execucao o servico ainda nao existe quando o handler e notificado
+  # pela configuracao; a instalacao ja sobe com ela.
+  failed_when: false

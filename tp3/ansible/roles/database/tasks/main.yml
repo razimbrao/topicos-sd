@@ -1,0 +1,130 @@
+---
+# VM 4: PostgreSQL 16 em container Podman (imagem ja presente na box), rede do
+# host, dados em /var/lib/dados_persistentes (disco VDI dedicado, ext4).
+
+- name: Localiza o disco de dados (porta SCSI 2, anexado pelo Vagrantfile)
+  ansible.builtin.shell: lsblk -dnpo NAME,HCTL | awk '$2 ~ /^[0-9]+:0:2:0$/ {print $1}'
+  register: data_disk
+  changed_when: false
+  failed_when: data_disk.stdout == ""
+
+- name: Sistema de arquivos ext4 no disco de dados (so formata se estiver vazio)
+  community.general.filesystem:
+    dev: "{{ data_disk.stdout }}"
+    fstype: ext4
+    opts: -L dados_persist
+
+- name: Monta o disco em /var/lib/dados_persistentes (e registra no fstab)
+  ansible.posix.mount:
+    path: "{{ db_data_dir }}"
+    src: LABEL=dados_persist
+    fstype: ext4
+    opts: defaults,nofail
+    state: mounted
+
+- name: Carrega a imagem do PostgreSQL no Podman (tar pre-carregado na box)
+  ansible.builtin.shell: >
+    podman image exists docker.io/library/postgres:16-alpine ||
+    { podman load -i {{ box_assets }}/postgres-16-alpine.tar && echo loaded; }
+  register: pg_image
+  changed_when: "'loaded' in pg_image.stdout"
+
+- name: Diretorio de configuracao do banco
+  ansible.builtin.file:
+    path: /etc/tp3
+    state: directory
+    mode: "0700"
+
+- name: Variaveis do container (senha so neste arquivo, modo 600)
+  ansible.builtin.copy:
+    dest: /etc/tp3/postgres.env
+    mode: "0600"
+    content: |
+      POSTGRES_DB={{ db_name }}
+      POSTGRES_USER={{ db_user }}
+      POSTGRES_PASSWORD={{ hostvars['bastion'].db_password }}
+      PGDATA=/var/lib/postgresql/data/pgdata
+  no_log: true
+  notify: Reinicia postgres
+
+- name: Unidade systemd do PostgreSQL
+  ansible.builtin.template:
+    src: tp3-postgres.service.j2
+    dest: /etc/systemd/system/tp3-postgres.service
+    mode: "0644"
+  notify: Reinicia postgres
+
+- name: Habilita e inicia o PostgreSQL (sobe sozinho no boot)
+  ansible.builtin.systemd:
+    name: tp3-postgres
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Aplica mudancas pendentes antes de usar o banco
+  ansible.builtin.meta: flush_handlers
+
+- name: Aguarda o PostgreSQL aceitar conexoes
+  ansible.builtin.command: podman exec tp3-postgres pg_isready -U {{ db_user }} -d {{ db_name }}
+  register: pg_ready
+  until: pg_ready.rc == 0
+  retries: 30
+  delay: 2
+  changed_when: false
+
+# POSTGRES_PASSWORD so vale na criacao do banco. Se o Secret for regerado (chave
+# age nova), a senha no banco e alinhada aqui. Conexao local no container e trust.
+- name: Garante que a senha do usuario da aplicacao e a do Secret
+  ansible.builtin.shell: podman exec -i tp3-postgres psql -q -v ON_ERROR_STOP=1 -U {{ db_user }} -d {{ db_name }} -v pw="$PW"
+  args:
+    stdin: "ALTER USER {{ db_user }} PASSWORD :'pw';"
+  environment:
+    PW: "{{ hostvars['bastion'].db_password }}"
+  changed_when: false
+  no_log: true
+
+- name: Script de backup logico (pg_dump) para a pasta sincronizada com o host
+  ansible.builtin.copy:
+    dest: /usr/local/bin/tp3-backup.sh
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      set -e
+      dir=/var/lib/dados_backup
+      mountpoint -q "$dir" || exit 0
+      podman exec tp3-postgres pg_dump -U {{ db_user }} -d {{ db_name }} | gzip > "$dir/.app.sql.gz.tmp"
+      mv "$dir/.app.sql.gz.tmp" "$dir/app.sql.gz"
+      echo "$(date -Is) ok $(stat -c %s "$dir/app.sql.gz") bytes" >> "$dir/backup.log"
+
+- name: Servico e timer do backup (a cada 5 minutos)
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ item.name }}"
+    mode: "0644"
+    content: "{{ item.content }}"
+  loop:
+    - name: tp3-backup.service
+      content: |
+        [Unit]
+        Description=pg_dump do banco do TP3 para /var/lib/dados_backup
+        After=tp3-postgres.service
+        [Service]
+        Type=oneshot
+        ExecStart=/usr/local/bin/tp3-backup.sh
+    - name: tp3-backup.timer
+      content: |
+        [Unit]
+        Description=Backup do banco do TP3 a cada 5 minutos
+        [Timer]
+        OnBootSec=2min
+        OnUnitActiveSec=5min
+        [Install]
+        WantedBy=timers.target
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Habilita o timer de backup
+  ansible.builtin.systemd:
+    name: tp3-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true

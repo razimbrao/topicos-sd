@@ -1,0 +1,54 @@
+# Teste unitario das regras de SLO (promtool test rules). Gerado a partir do ConfigMap
+# por ci/lint-and-test.sh, que extrai slo.yaml para rules/.
+rule_files: [rules/slo.yaml]
+evaluation_interval: 10s
+tests:
+  # 10 req/s por 20 min; nos ultimos 10 min, 1 req/s de erro (10%)
+  - interval: 10s
+    input_series:
+      - series: 'http_requests_total{namespace="app",route="/info",status="200"}'
+        values: '0+100x60 6000+90x60'
+      - series: 'http_requests_total{namespace="app",route="/info",status="500"}'
+        values: '0+0x60 0+10x60'
+      - series: 'http_requests_errors_total{namespace="app",route="/info",status="500"}'
+        values: '0+0x60 0+10x60'
+      - series: 'http_request_duration_seconds_bucket{namespace="app",le="0.2"}'
+        values: '0+100x120'
+      - series: 'http_request_duration_seconds_bucket{namespace="app",le="+Inf"}'
+        values: '0+100x120'
+      - series: 'http_request_duration_seconds_count{namespace="app"}'
+        values: '0+100x120'
+      - series: 'probe_success{job="blackbox-vip"}'
+        values: '1x120'
+    promql_expr_test:
+      # antes da falha: 100% disponivel, budget intacto
+      - expr: sli:availability:ratio_rate5m
+        eval_time: 9m
+        exp_samples: [{labels: 'sli:availability:ratio_rate5m', value: 1}]
+      - expr: slo:error_budget_remaining:ratio30d
+        eval_time: 9m
+        exp_samples: [{labels: 'slo:error_budget_remaining:ratio30d', value: 1}]
+      # depois de 10 min com 10% de erro: SLI 5m = 0.9 ; burn rate = 20x
+      - expr: sli:availability:ratio_rate5m
+        eval_time: 19m
+        exp_samples: [{labels: 'sli:availability:ratio_rate5m', value: 0.9}]
+      - expr: slo:error_budget_burn_rate:5m
+        eval_time: 19m
+        exp_samples: [{labels: 'slo:error_budget_burn_rate:5m', value: 19.999999999999996}]
+      - expr: sli:latency_under_200ms:ratio_rate5m
+        eval_time: 19m
+        exp_samples: [{labels: 'sli:latency_under_200ms:ratio_rate5m', value: 1}]
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: TaxaDeErros5xxAlta
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: TaxaDeErros5xxAlta
+        exp_alerts:
+          - exp_labels: {severity: critical, cenario: C/D}
+            exp_annotations: {summary: "10% das requisicoes com 5xx"}
+      - eval_time: 19m
+        alertname: ErrorBudgetEsgotado
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Error Budget do periodo esgotado: congelar deploys de funcionalidades"}

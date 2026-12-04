@@ -1,0 +1,7 @@
+# Scripts e configuracoes rodam nas VMs Linux: sempre LF.
+*.sh   text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.j2   text eol=lf
+*.py   text eol=lf
+Vagrantfile text eol=lf

@@ -1,0 +1,136 @@
+# TP3 - Plataforma pronta para producao: CI/CD, observabilidade e SRE.
+#
+# Mesmas 4 VMs do TP2 (nomes e recursos da tabela do roteiro do TP3). O bastion e
+# a VM 1, mas e definido por ultimo: e o no de controle Ansible e precisa das
+# chaves privadas das outras tres (.vagrant/machines) para provisiona-las.
+#
+# O Vagrant retoma as VMs uma por vez, nesta ordem: k3s-worker (pods da API) e
+# auxiliary (banco + proxy BACKUP) primeiro, para o servico voltar pelo VIP antes
+# de as demais terminarem.
+
+NODES = {
+  "k3s-worker" => { ip: "192.168.56.30", cpus: 2, memory: 2048, vb: "dcc091a-tp3-vm3-k3s-worker" },
+  "auxiliary"  => { ip: "192.168.56.40", cpus: 1, memory: 1536, vb: "dcc091a-tp3-vm4-auxiliary" },
+  "k3s-master" => { ip: "192.168.56.20", cpus: 2, memory: 2048, vb: "dcc091a-tp3-vm2-k3s-master" },
+}
+
+TP3_DIR = File.expand_path("..", __dir__)
+
+# Box do TP2 (versionada em tp2/box/parts): pacotes, K3s airgap, kubectl e as
+# imagens postgres/golang. O que o TP3 acrescenta (Docker, Trivy, SOPS, runner,
+# imagens da telemetria) e baixado pela NAT durante o provisionamento.
+require "digest"
+require "fileutils"
+
+BOX_DIR     = File.join(TP3_DIR, "..", "tp2", "box")
+BOX_VERSION = File.read(File.join(BOX_DIR, "VERSION")).strip
+BOX_NAME    = "dcc091a-tp2-jammy-#{BOX_VERSION}"
+BOX_FILE    = "tp2-jammy-#{BOX_VERSION}.box"
+
+# Remonta o .box a partir das partes so se a box ainda nao estiver registrada
+# no Vagrant desta maquina (mesma logica do tp2/Vagrantfile).
+def tp2_box_url
+  vagrant_home = ENV["VAGRANT_HOME"] || File.join(Dir.home, ".vagrant.d")
+  return nil if Dir.exist?(File.join(vagrant_home, "boxes", BOX_NAME))
+
+  parts = Dir.glob(File.join(BOX_DIR, "parts", "#{BOX_FILE}.[0-9][0-9][0-9]")).sort
+  if parts.empty?
+    warn "AVISO: partes da box nao encontradas em #{BOX_DIR}/parts"
+    return nil
+  end
+  out = File.join(__dir__, ".vagrant", "box", BOX_FILE)
+  expected = File.read(File.join(BOX_DIR, "parts", "#{BOX_FILE}.sha256")).strip
+  unless File.exist?(out) && Digest::SHA256.file(out).hexdigest == expected
+    FileUtils.mkdir_p(File.dirname(out))
+    puts "==> Montando #{BOX_FILE} a partir de #{parts.size} partes..."
+    File.open(out, "wb") { |f| parts.each { |p| File.open(p, "rb") { |src| IO.copy_stream(src, f) } } }
+    unless Digest::SHA256.file(out).hexdigest == expected
+      File.delete(out)
+      warn "AVISO: checksum da box nao confere"
+      return nil
+    end
+  end
+  "file:///" + File.expand_path(out).sub(%r{\A/}, "")
+end
+
+# Disco dedicado do banco (VM 4), montado em /var/lib/dados_persistentes.
+# Fica fora da pasta da VM para nao depender do disco da box (linked clone) e
+# sobrevive a suspend/resume e halt/up. `vagrant destroy` o remove junto com a VM.
+DATA_DISK = File.join(TP3_DIR, "vagrant", ".vagrant", "disks", "dados_persistentes.vdi")
+
+Vagrant.configure("2") do |config|
+  config.vm.box = BOX_NAME
+  config.vm.box_url = tp2_box_url
+  config.vm.box_check_update = false
+  config.vm.boot_timeout = 900
+
+  config.vm.provider "virtualbox" do |v|
+    v.linked_clone = true
+  end
+
+  NODES.each do |name, spec|
+    config.vm.define name do |node|
+      node.vm.hostname = name
+      node.vm.network "private_network", ip: spec[:ip]
+      node.vm.provider "virtualbox" do |v|
+        v.name   = spec[:vb]
+        v.cpus   = spec[:cpus]
+        v.memory = spec[:memory]
+        if name == "auxiliary"
+          unless File.exist?(DATA_DISK)
+            v.customize ["createmedium", "disk", "--filename", DATA_DISK, "--size", 4096, "--format", "VDI"]
+          end
+          v.customize ["storageattach", :id, "--storagectl", "SCSI", "--port", 2, "--device", 0,
+                       "--type", "hdd", "--medium", DATA_DISK]
+        end
+      end
+
+      if name == "auxiliary"
+        # Dumps periodicos do banco (pg_dump) ficam visiveis no host em tp3/data_backup.
+        node.vm.synced_folder File.join(TP3_DIR, "data_backup"), "/var/lib/dados_backup",
+          create: true, mount_options: ["dmode=777", "fmode=666"]
+      end
+    end
+  end
+
+  config.vm.define "bastion", primary: true do |b|
+    b.vm.hostname = "bastion"
+    b.vm.network "private_network", ip: "192.168.56.10"
+    b.vm.provider "virtualbox" do |v|
+      v.name   = "dcc091a-tp3-vm1-bastion"
+      v.cpus   = 1
+      v.memory = 1536
+    end
+
+    b.vm.synced_folder "./.vagrant/machines", "/home/vagrant/machines"
+    # Repositorio inteiro do TP3 (ansible, k8s, telemetry, app, ci) em /tp3.
+    b.vm.synced_folder TP3_DIR, "/tp3", mount_options: ["dmode=775", "fmode=664"]
+    # Chave age do SOPS: fora do Git (tp3/.secrets esta no .gitignore).
+    b.vm.synced_folder File.join(TP3_DIR, ".secrets"), "/secrets", create: true,
+      owner: "vagrant", group: "vagrant", mount_options: ["dmode=700", "fmode=600"]
+
+    b.vm.provision "shell", name: "bootstrap-ansible", inline: <<-SHELL
+      set -e
+      if ! command -v ansible-playbook >/dev/null; then
+        apt-get update
+        apt-get install -y software-properties-common
+        add-apt-repository --yes --update ppa:ansible/ansible
+        apt-get install -y ansible
+      fi
+      install -d -m 700 -o vagrant -g vagrant /home/vagrant/keys
+      for vm in k3s-master k3s-worker auxiliary; do
+        install -m 600 -o vagrant -g vagrant \
+          /home/vagrant/machines/$vm/virtualbox/private_key /home/vagrant/keys/$vm
+      done
+    SHELL
+
+    b.vm.provision "ansible_local" do |ansible|
+      ansible.install           = false
+      ansible.provisioning_path = "/tp3/ansible"
+      ansible.config_file       = "/tp3/ansible/ansible.cfg"
+      ansible.inventory_path    = "inventory/hosts.yml"
+      ansible.playbook          = "site.yml"
+      ansible.limit             = "all"
+    end
+  end
+end

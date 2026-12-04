@@ -1,0 +1,17 @@
+extends: default
+ignore: |
+  k8s/secrets/*.enc.yaml
+  .sops.yaml
+  **/.vagrant/
+  app/
+  data_backup/
+rules:
+  line-length: {max: 160, level: warning}
+  document-start: disable
+  truthy: {allowed-values: ["true", "false", "yes", "no", "on"], check-keys: false}
+  comments: {min-spaces-from-content: 1}
+  comments-indentation: disable
+  braces: {max-spaces-inside: 1}
+  brackets: {max-spaces-inside: 1}
+  indentation: {spaces: consistent, indent-sequences: whatever}
+  octal-values: {forbid-implicit-octal: false}

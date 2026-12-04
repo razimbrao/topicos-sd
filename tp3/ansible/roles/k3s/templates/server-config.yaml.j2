@@ -1,0 +1,15 @@
+# Gerenciado pelo Ansible (role k3s)
+node-ip: {{ node_ip }}
+advertise-address: {{ node_ip }}
+flannel-iface: {{ priv_iface }}
+tls-san:
+  - {{ node_ip }}
+write-kubeconfig-mode: "0644"
+# Borda e o Nginx dos proxies: Traefik e ServiceLB desativados.
+disable:
+  - traefik
+  - servicelb
+# Cenario A: no fora do ar vira NotReady em 20 s (padrao 40 s); os Pods da API
+# toleram NotReady/Unreachable por 20 s e entao sao recriados no outro no.
+kube-controller-manager-arg:
+  - node-monitor-grace-period=20s

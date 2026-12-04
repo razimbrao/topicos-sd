@@ -1,0 +1,253 @@
+---
+# Prometheus Server (k3s-master, VM 2). Metricas de infraestrutura
+# (kube-state-metrics, node-exporter, cAdvisor), da aplicacao (/metrics),
+# do OTel Collector e dos probes sinteticos pelo VIP. TSDB em PVC local-path:
+# o historico sobrevive a reinicios do no e a vagrant suspend/resume.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus
+rules:
+  - apiGroups: [""]
+    resources: [nodes, nodes/metrics, services, endpoints, pods]
+    verbs: [get, list, watch]
+  - nonResourceURLs: [/metrics]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: prometheus
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoring
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 10s
+      evaluation_interval: 10s
+      external_labels:
+        cluster: tp3-dcc091a
+    rule_files:
+      - /etc/prometheus/rules/*.yaml
+    scrape_configs:
+      - job_name: prometheus
+        static_configs:
+          - targets: ["localhost:9090"]
+
+      # Backend: Pods com a anotacao prometheus.io/scrape=true no namespace app
+      - job_name: backend
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces: {names: [app]}
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            regex: "true"
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_ip, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            regex: (.+);(.+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            regex: (.+)
+            target_label: __metrics_path__
+          - source_labels: [__meta_kubernetes_namespace]
+            target_label: namespace
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
+          - source_labels: [__meta_kubernetes_pod_node_name]
+            target_label: node
+          - source_labels: [__meta_kubernetes_pod_label_app]
+            target_label: app
+
+      - job_name: kube-state-metrics
+        static_configs:
+          - targets: ["kube-state-metrics.monitoring.svc:8080"]
+
+      # node-exporter: DaemonSet nos nos K3s + pacote nos proxies (bastion e auxiliary)
+      - job_name: node-exporter
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_node_address_InternalIP]
+            replacement: $1:9100
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+          - target_label: role
+            replacement: k3s
+      - job_name: node-exporter-proxies
+        static_configs:
+          - targets: ["192.168.56.10:9100"]
+            labels: {node: bastion, role: proxy}
+          - targets: ["192.168.56.40:9100"]
+            labels: {node: auxiliary, role: proxy-db}
+
+      # cAdvisor (CPU/memoria/throttling por container) via kubelet
+      - job_name: cadvisor
+        scheme: https
+        metrics_path: /metrics/cadvisor
+        authorization:
+          credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        tls_config:
+          insecure_skip_verify: true
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
+        metric_relabel_configs:
+          - source_labels: [__name__]
+            regex: container_(cpu_usage_seconds_total|cpu_cfs_throttled_periods_total|cpu_cfs_periods_total|memory_working_set_bytes|network_.*_bytes_total)
+            action: keep
+
+      - job_name: otel-collector
+        static_configs:
+          - targets: ["otel-collector.monitoring.svc:8888", "otel-collector.monitoring.svc:8889"]
+
+      # Probe sintetico: requisicao real pelo VIP (Nginx -> Service -> Pod -> banco).
+      # Cobre o caso em que nenhuma replica responde e a aplicacao nao emite metricas.
+      - job_name: blackbox-vip
+        scrape_interval: 5s
+        metrics_path: /probe
+        params: {module: [http_2xx]}
+        static_configs:
+          - targets: ["http://192.168.56.254/healthz/readiness"]
+            labels: {probe: vip}
+        relabel_configs: &blackbox_relabel
+          - source_labels: [__address__]
+            target_label: __param_target
+          - source_labels: [__param_target]
+            target_label: instance
+          - target_label: __address__
+            replacement: blackbox-exporter.monitoring.svc:9115
+      # Cada proxy individualmente (Cenario E: qual Nginx caiu)
+      - job_name: blackbox-proxies
+        scrape_interval: 5s
+        metrics_path: /probe
+        params: {module: [http_2xx]}
+        static_configs:
+          - targets: ["http://192.168.56.10/nginx-health"]
+            labels: {proxy: bastion}
+          - targets: ["http://192.168.56.40/nginx-health"]
+            labels: {proxy: auxiliary}
+        relabel_configs: *blackbox_relabel
+      # Banco na VM 4 (TCP 5432) - isola a VM 4 como causa no Cenario B
+      - job_name: blackbox-db
+        scrape_interval: 5s
+        metrics_path: /probe
+        params: {module: [tcp_connect]}
+        static_configs:
+          - targets: ["192.168.56.40:5432"]
+            labels: {probe: postgres}
+        relabel_configs: *blackbox_relabel
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: prometheus-data
+  namespace: monitoring
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels: {app: prometheus}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # volume RWO: nunca dois Prometheus no mesmo TSDB
+  selector:
+    matchLabels: {app: prometheus}
+  template:
+    metadata:
+      labels: {app: prometheus}
+    spec:
+      serviceAccountName: prometheus
+      nodeSelector:
+        kubernetes.io/hostname: k3s-master
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # local-path cria o diretorio como root; ajusta o dono uma unica vez
+        - name: fix-perms
+          image: prom/prometheus:v3.1.0
+          command: ["sh", "-c", "chown -R 65534:65534 /prometheus || true"]
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+          volumeMounts:
+            - {name: data, mountPath: /prometheus}
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v3.1.0
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=15d
+            - --storage.tsdb.retention.size=1500MB
+            - --web.enable-lifecycle
+          ports:
+            - {name: http, containerPort: 9090}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: 9090}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /-/healthy, port: 9090}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 700Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/prometheus/prometheus.yml, subPath: prometheus.yml}
+            - {name: rules, mountPath: /etc/prometheus/rules}
+            - {name: data, mountPath: /prometheus}
+      volumes:
+        - name: config
+          configMap: {name: prometheus-config}
+        - name: rules
+          configMap: {name: prometheus-rules}
+        - name: data
+          persistentVolumeClaim: {claimName: prometheus-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus
+  namespace: monitoring
+spec:
+  selector: {app: prometheus}
+  ports:
+    - {name: http, port: 9090, targetPort: 9090}

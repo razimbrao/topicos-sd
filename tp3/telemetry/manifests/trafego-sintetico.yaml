@@ -1,0 +1,51 @@
+---
+# Trafego sintetico de "usuarios" pelo VIP (~4 req/s): mantem os paineis RED e
+# os SLIs com dados continuos durante o Game Day. Fica no k3s-master para nao
+# disputar CPU com a API no worker. Para pausar: kubectl -n monitoring scale deploy/trafego-sintetico --replicas=0
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: trafego-sintetico
+  namespace: monitoring
+  labels: {app: trafego-sintetico}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: trafego-sintetico}
+  template:
+    metadata:
+      labels: {app: trafego-sintetico}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: k3s-master
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: curl
+          image: curlimages/curl:8.11.1
+          env:
+            - {name: ALVO, value: "http://192.168.56.254"}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              i=0
+              while true; do
+                i=$((i + 1))
+                curl -s -o /dev/null -m 5 "$ALVO/info"
+                curl -s -o /dev/null -m 5 "$ALVO/records?limit=20"
+                if [ $((i % 10)) -eq 0 ]; then
+                  curl -s -o /dev/null -m 5 -X POST -H 'Content-Type: application/json' \
+                    -d "{\"message\":\"trafego-sintetico $i\"}" "$ALVO/records"
+                fi
+                sleep 0.5
+              done
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 10m, memory: 8Mi}
+            limits: {cpu: 100m, memory: 32Mi}

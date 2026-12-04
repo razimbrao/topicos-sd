@@ -1,0 +1,44 @@
+---
+# Control plane (grupo k3s_masters) e worker (k3s_workers). Os dois confiam no
+# registry HTTP do bastion via registries.yaml.
+
+- name: Diretorio de configuracao do K3s
+  ansible.builtin.file:
+    path: /etc/rancher/k3s
+    state: directory
+    mode: "0755"
+
+- name: Configuracao do K3s (IP e flannel na rede privada)
+  ansible.builtin.template:
+    src: "{{ 'server' if 'k3s_masters' in group_names else 'agent' }}-config.yaml.j2"
+    dest: /etc/rancher/k3s/config.yaml
+    mode: "0600"
+  notify: Reinicia k3s
+
+- name: containerd confia no registry privado HTTP do bastion
+  ansible.builtin.template:
+    src: registries.yaml.j2
+    dest: /etc/rancher/k3s/registries.yaml
+    mode: "0644"
+  notify: Reinicia k3s
+
+- name: Diretorio de imagens do K3s (importadas automaticamente na partida)
+  ansible.builtin.file:
+    path: /var/lib/rancher/k3s/agent/images
+    state: directory
+    mode: "0755"
+
+- name: Imagens do sistema do K3s pre-carregadas na box (airgap)
+  ansible.builtin.copy:
+    src: "{{ box_assets }}/k3s-airgap-images-amd64.tar.zst"
+    dest: /var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst
+    remote_src: true
+    mode: "0644"
+
+- name: Control plane
+  ansible.builtin.include_tasks: server.yml
+  when: "'k3s_masters' in group_names"
+
+- name: Worker
+  ansible.builtin.include_tasks: agent.yml
+  when: "'k3s_workers' in group_names"

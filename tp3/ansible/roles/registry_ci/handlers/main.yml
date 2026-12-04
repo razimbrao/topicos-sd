@@ -1,0 +1,11 @@
+---
+- name: Reinicia docker
+  ansible.builtin.systemd:
+    name: docker
+    state: restarted
+
+- name: Reinicia registry
+  ansible.builtin.systemd:
+    name: tp3-registry
+    state: restarted
+    daemon_reload: true

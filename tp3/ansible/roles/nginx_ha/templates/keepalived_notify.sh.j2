@@ -1,0 +1,17 @@
+#!/bin/sh
+# Chamado pelo Keepalived: $1=GROUP|INSTANCE $2=nome $3=MASTER|BACKUP|FAULT|STOP
+dir=/var/lib/prometheus/node-exporter
+mkdir -p "$dir"
+case "$3" in MASTER) v=1 ;; *) v=0 ;; esac
+cat > "$dir/vrrp.prom.$$" <<PROM
+# HELP tp3_vrrp_master 1 se este proxy e o MASTER VRRP (segura o VIP {{ vip_address }})
+# TYPE tp3_vrrp_master gauge
+tp3_vrrp_master{proxy="{{ inventory_hostname }}",state="$3"} $v
+# HELP tp3_vrrp_last_transition_seconds Instante da ultima transicao VRRP
+# TYPE tp3_vrrp_last_transition_seconds gauge
+tp3_vrrp_last_transition_seconds{proxy="{{ inventory_hostname }}"} $(date +%s)
+PROM
+# O Keepalived roda com umask 077; o node-exporter (usuario prometheus) precisa ler.
+chmod 0644 "$dir/vrrp.prom.$$"
+mv "$dir/vrrp.prom.$$" "$dir/vrrp.prom"
+logger -t keepalived-notify "VRRP $2 -> $3"

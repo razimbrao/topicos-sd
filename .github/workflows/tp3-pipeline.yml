@@ -1,0 +1,70 @@
+# Pipeline CI/CD do TP3 (equivalente ao tp3/.gitlab-ci.yml), executada no runner
+# self-hosted do bastion (VM 1), que alcanca o registry 192.168.56.10:5000 e o K3s.
+# Quatro estagios sequenciais; qualquer falha interrompe os seguintes.
+#
+# Seguranca: o repositorio e publico e o runner roda na rede do laboratorio, entao
+# a pipeline so dispara em push na main e manualmente - nunca em pull_request de fork.
+name: tp3-pipeline
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tp3/**"
+      - ".github/workflows/tp3-pipeline.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tp3-deploy
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: tp3
+
+jobs:
+  lint-and-test:
+    runs-on: [self-hosted, linux, tp3-bastion]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tp3   # o repositorio tem a box do TP2 (~1 GB) que o runner nao precisa
+      - run: bash ci/lint-and-test.sh
+
+  build-image:
+    needs: lint-and-test
+    runs-on: [self-hosted, linux, tp3-bastion]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tp3
+      - run: bash ci/build-image.sh
+
+  security-scan:
+    needs: build-image
+    runs-on: [self-hosted, linux, tp3-bastion]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tp3
+      - run: bash ci/security-scan.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trivy-report
+          path: tp3/reports/trivy-report.txt
+          retention-days: 30
+
+  deploy-k3s:
+    needs: security-scan
+    runs-on: [self-hosted, linux, tp3-bastion]
+    environment: lab-k3s
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tp3
+      - run: bash ci/deploy-k3s.sh

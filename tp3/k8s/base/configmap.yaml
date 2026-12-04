@@ -1,0 +1,20 @@
+---
+# Configuracao nao sensivel. A senha do banco vem do Secret db-credentials
+# (k8s/secrets/db-credentials.enc.yaml, criptografado com SOPS).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backend-config
+  namespace: app
+data:
+  DB_HOST: "192.168.56.40"     # PostgreSQL na VM 4 (auxiliary)
+  DB_PORT: "5432"
+  DB_NAME: "app"
+  DB_USER: "app"
+  DB_PASSWORD_FILE: "/etc/secrets/db/DB_PASSWORD"
+  DB_CONN_MAX_AGE: "30"        # conexoes renovadas a cada 30 s (rotacao de credencial)
+  OTEL_SERVICE_NAME: "backend"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "http://otel-collector.monitoring.svc.cluster.local:4318"
+  OTEL_TRACES_SAMPLER: "parentbased_always_on"
+  LOG_LEVEL: "INFO"
+  MAX_IN_FLIGHT: "40"

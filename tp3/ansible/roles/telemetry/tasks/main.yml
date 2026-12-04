@@ -1,0 +1,32 @@
+---
+# Bastion: aplica a stack de observabilidade (namespace monitoring) com o mesmo
+# script usado pela pipeline (ci/deploy-telemetry.sh).
+
+- name: Aguarda os nos do cluster ficarem Ready
+  ansible.builtin.command: kubectl wait --for=condition=Ready node --all --timeout=300s
+  become: false
+  changed_when: false
+
+- name: Aplica OTel Collector, Prometheus, Loki, Promtail, Tempo, Grafana e dashboards
+  ansible.builtin.command: bash {{ tp3_root }}/ci/deploy-telemetry.sh
+  become: false
+  environment:
+    SOPS_AGE_KEY_FILE: "{{ sops_age_key_file }}"
+  register: telemetry_apply
+  changed_when: "'CHANGED' in telemetry_apply.stdout"
+
+# As imagens vem da internet (NAT) na primeira vez: timeout generoso.
+- name: Aguarda os componentes de telemetria
+  ansible.builtin.command: kubectl -n {{ telemetry_namespace }} rollout status {{ item }} --timeout=600s
+  become: false
+  changed_when: false
+  loop:
+    - deployment/otel-collector
+    - deployment/prometheus
+    - deployment/kube-state-metrics
+    - deployment/blackbox-exporter
+    - deployment/loki
+    - deployment/tempo
+    - deployment/grafana
+    - daemonset/node-exporter
+    - daemonset/promtail

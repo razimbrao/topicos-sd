@@ -1,0 +1,72 @@
+---
+# blackbox-exporter: probes sinteticos HTTP (VIP e cada proxy) e TCP (banco na VM 4).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: blackbox-exporter-config
+  namespace: monitoring
+data:
+  blackbox.yml: |
+    modules:
+      http_2xx:
+        prober: http
+        timeout: 3s
+        http:
+          preferred_ip_protocol: ip4
+          valid_status_codes: [200]
+      tcp_connect:
+        prober: tcp
+        timeout: 2s
+        tcp:
+          preferred_ip_protocol: ip4
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: blackbox-exporter
+  namespace: monitoring
+  labels: {app: blackbox-exporter}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: blackbox-exporter}
+  template:
+    metadata:
+      labels: {app: blackbox-exporter}
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: k3s-master
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: blackbox-exporter
+          image: prom/blackbox-exporter:v0.25.0
+          args: ["--config.file=/etc/blackbox/blackbox.yml"]
+          ports:
+            - {name: http, containerPort: 9115}
+          readinessProbe:
+            httpGet: {path: /-/healthy, port: 9115}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 48Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/blackbox}
+      volumes:
+        - name: config
+          configMap: {name: blackbox-exporter-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: blackbox-exporter
+  namespace: monitoring
+spec:
+  selector: {app: blackbox-exporter}
+  ports:
+    - {name: http, port: 9115, targetPort: 9115}

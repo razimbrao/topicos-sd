@@ -1,0 +1,12 @@
+# Chave privada age do SOPS: NUNCA versionar
+.secrets/
+# Estado local do Vagrant (chaves privadas das VMs, disco do banco)
+vagrant/.vagrant/
+# Dumps do banco gerados pela VM 4 (o diretorio e versionado, o conteudo nao)
+data_backup/*
+!data_backup/.gitkeep
+# Relatorios gerados pela pipeline
+reports/
+__pycache__/
+.pytest_cache/
+.ruff_cache/

@@ -1,0 +1,27 @@
+# Gerenciado pelo Ansible (role database)
+[Unit]
+Description=PostgreSQL 16 do TP3 (Podman) com dados em {{ db_data_dir }}
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor={{ db_data_dir }}
+
+[Service]
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+ExecStartPre=-/usr/bin/podman rm -f tp3-postgres
+# Rede do host: o PostgreSQL escuta direto em {{ node_ip }}:5432 e o UFW controla o acesso.
+# log_min_duration_statement: consultas lentas vao para o log com o comentario
+# traceparent (sqlcommenter), ligando o log do banco ao trace no Tempo.
+ExecStart=/usr/bin/podman run --rm --name tp3-postgres --network host \
+  --env-file /etc/tp3/postgres.env \
+  -v {{ db_data_dir }}:/var/lib/postgresql/data \
+  docker.io/library/postgres:16-alpine \
+  -c listen_addresses={{ node_ip }},127.0.0.1 \
+  -c max_connections=60 \
+  -c shared_buffers=64MB \
+  -c log_min_duration_statement=100
+ExecStop=/usr/bin/podman stop -t 20 tp3-postgres
+
+[Install]
+WantedBy=multi-user.target

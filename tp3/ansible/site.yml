@@ -1,0 +1,36 @@
+---
+- name: Base comum, /etc/hosts e firewall
+  hosts: all
+  roles:
+    - common
+
+- name: Segredos (SOPS + age) - gera/decifra as credenciais no bastion
+  hosts: control
+  roles:
+    - secrets
+
+- name: PostgreSQL na VM 4 com dados em /var/lib/dados_persistentes
+  hosts: database
+  roles:
+    - database
+
+- name: Proxy reverso redundante (Nginx + Keepalived, VIP 192.168.56.254)
+  hosts: proxies
+  roles:
+    - nginx_ha
+
+- name: Registry privado, Docker e ferramentas da pipeline no bastion
+  hosts: control
+  roles:
+    - registry_ci
+
+- name: Cluster K3s (control plane e worker, confiando no registry local)
+  hosts: k3s_cluster
+  roles:
+    - k3s
+
+- name: Stack de observabilidade e aplicacao (a partir do bastion)
+  hosts: control
+  roles:
+    - telemetry
+    - app_bootstrap

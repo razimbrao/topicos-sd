@@ -1,0 +1,12 @@
+---
+# Drenagens voluntarias (kubectl drain, upgrades) mantem pelo menos 1 replica no ar.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: backend
+  namespace: app
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: backend

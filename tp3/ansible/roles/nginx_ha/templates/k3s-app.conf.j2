@@ -1,0 +1,75 @@
+# Gerenciado pelo Ansible (role nginx_ha)
+
+# Contexto W3C: se o cliente nao enviou traceparent, o proxy cria um a partir do
+# $request_id (32 hex = trace-id valido). O span-id do proxy sao os 16 primeiros
+# hex do request_id. O backend continua o mesmo trace (FastAPI instrumentado).
+map $request_id $proxy_span_id {
+    "~^(?<sid>[0-9a-f]{16})" $sid;
+}
+map $http_traceparent $tp3_traceparent {
+    ""      "00-$request_id-$proxy_span_id-01";
+    default $http_traceparent;
+}
+map $tp3_traceparent $tp3_trace_id {
+    "~^00-(?<tid>[0-9a-f]{32})-" $tid;
+    default "";
+}
+
+log_format tp3_json escape=json
+  '{"timestamp":"$time_iso8601","level":"INFO","service":"nginx-{{ inventory_hostname }}",'
+  '"trace_id":"$tp3_trace_id","method":"$request_method","path":"$request_uri",'
+  '"status":$status,"duration_ms":$request_time,"upstream":"$upstream_addr",'
+  '"upstream_status":"$upstream_status","client":"$remote_addr"}';
+
+upstream k3s_cluster {
+    least_conn;
+{% for host in groups['k3s_cluster'] %}
+    server {{ hostvars[host].node_ip }}:30080 max_fails=3 fail_timeout=5s;
+{% endfor %}
+}
+
+upstream grafana {
+{% for host in groups['k3s_cluster'] %}
+    server {{ hostvars[host].node_ip }}:30300 max_fails=3 fail_timeout=5s;
+{% endfor %}
+}
+
+server {
+    listen 80 default_server;
+    server_name _;
+    access_log /var/log/nginx/access.json tp3_json;
+
+    # Identifica qual proxy atendeu (evidencia do failover no Cenario E)
+    add_header X-Proxy {{ inventory_hostname }} always;
+    add_header X-Trace-Id $tp3_trace_id always;
+
+    location = /nginx-health {
+        access_log off;
+        return 200 "ok\n";
+    }
+
+    # Grafana servido em sub-caminho pelo VIP (GF_SERVER_SERVE_FROM_SUB_PATH)
+    location /grafana/ {
+        proxy_pass http://grafana;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $http_connection;
+    }
+
+    location / {
+        proxy_pass http://k3s_cluster;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header traceparent $tp3_traceparent;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 10s;
+        # 503 (load shedding do backend) nao e repetido: chega ao cliente e conta no SLI.
+        proxy_next_upstream error timeout http_502 http_504;
+        proxy_next_upstream_tries 2;
+    }
+}

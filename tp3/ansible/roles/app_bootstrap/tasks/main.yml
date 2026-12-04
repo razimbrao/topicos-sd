@@ -1,0 +1,61 @@
+---
+# Bastion: primeira implantacao da aplicacao, para o ambiente funcionar logo
+# apos o `vagrant up` mesmo antes da primeira execucao da pipeline. Depois disso
+# quem entrega versoes novas e a pipeline (estagio deploy-k3s); aqui so se
+# garante que os Secrets do cluster batem com os arquivos SOPS.
+
+- name: Verifica se a aplicacao ja foi implantada
+  ansible.builtin.command: kubectl -n {{ app_namespace }} get deployment backend-deployment
+  become: false
+  register: app_exists
+  failed_when: false
+  changed_when: false
+
+- name: Versao do codigo para a tag de bootstrap
+  ansible.builtin.shell: >
+    set -o pipefail &&
+    cat {{ tp3_root }}/app/Dockerfile {{ tp3_root }}/app/requirements.txt {{ tp3_root }}/app/backend/*.py | sha1sum | cut -c1-8
+  args:
+    executable: /bin/bash
+  register: app_hash
+  changed_when: false
+  when: app_exists.rc != 0
+
+- name: Build multi-etapa e push para o registry (mesmo script do estagio build-image)
+  ansible.builtin.command: bash {{ tp3_root }}/ci/build-image.sh
+  environment:
+    TAG: "bootstrap-{{ app_hash.stdout }}"
+  when: app_exists.rc != 0
+
+- name: Implanta no K3s (mesmo script do estagio deploy-k3s)
+  ansible.builtin.command: bash {{ tp3_root }}/ci/deploy-k3s.sh
+  become: false
+  environment:
+    TAG: "bootstrap-{{ app_hash.stdout }}"
+    SOPS_AGE_KEY_FILE: "{{ sops_age_key_file }}"
+    ROLLOUT_TIMEOUT: 300s
+  when: app_exists.rc != 0
+
+- name: Garante os Secrets do cluster a partir dos arquivos SOPS
+  ansible.builtin.shell: >
+    set -o pipefail &&
+    sops --decrypt {{ tp3_root }}/k8s/secrets/{{ item }}.enc.yaml | kubectl apply -f -
+  args:
+    executable: /bin/bash
+  environment:
+    SOPS_AGE_KEY_FILE: "{{ sops_age_key_file }}"
+  become: false
+  loop:
+    - db-credentials
+    - grafana-admin
+  register: secret_apply
+  changed_when: "' unchanged' not in secret_apply.stdout"
+  when: app_exists.rc == 0
+
+- name: Aguarda a aplicacao responder pelo VIP
+  ansible.builtin.uri:
+    url: "http://{{ vip_address }}/info"
+  register: vip_info
+  until: vip_info.status == 200
+  retries: 30
+  delay: 5
